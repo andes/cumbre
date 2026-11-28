@@ -20,6 +20,7 @@ Aumentar el throughput de cambios asistidos por IA sin degradar correctness, seg
 | D4 | La validación se calcula por paths y riesgo. Auth, permisos, datos clínicos, contratos app/API, migraciones y efectos externos requieren gates y owners explícitos. |
 | D5 | Los assets comunes se distribuyen desde `agents` con versión identificable y PR downstream. No se consume `main` mutable en tiempo de ejecución ni se comparten symlinks entre clones. |
 | D6 | Primero se miden baseline y resultados de un piloto acotado. Auto-merge, despliegue autónomo y ampliación de permisos quedan fuera de alcance. |
+| D7 | Cada journey crítico tiene SLI, SLO y error budget propios. El consumo de presupuesto y las métricas de release determinan si se puede acelerar o hay que frenar; no se compensa indisponibilidad con más volumen de PRs. |
 
 ## Criterio común de cierre
 
@@ -31,14 +32,46 @@ Un action item solo se marca completo cuando:
 4. El responsable nominal y el revisor humano quedan registrados en el PR downstream.
 5. La documentación nueva no declara comandos o garantías que CI no ejecuta.
 
-## Fase 0 — Gobierno y baseline
+## SLIs, SLOs y presupuestos
+
+La unidad de medición es cada **journey crítico por producto**, no un promedio global que pueda ocultar una funcionalidad caída. El catálogo inicial incluye login, búsqueda/acceso al paciente, prescripción, dispensación y verificación pública cuando aplique; cada producto puede agregar journeys, pero no quitar uno crítico sin ADR.
+
+### Definiciones y objetivos iniciales
+
+| Señal | SLI y fuente | SLO/objetivo inicial propuesto |
+|-------|--------------|--------------------------------|
+| Disponibilidad de journey | `eventos buenos / eventos válidos`, medido server-side en gateway/API o telemetría equivalente; son buenos los que completan el resultado esperado sin 5xx, timeout ni respuesta incorrecta. | 99,9% por journey en ventana móvil de 30 días. SLO-02 puede ratificar otro valor con datos y ADR antes del piloto. |
+| Frecuencia de release | Deploys exitosos a producción / semana, identificados por SHA y ambiente. | No reducir la mediana semanal del baseline; el objetivo de crecimiento por servicio se aprueba antes del piloto. |
+| Lead time de release | Tiempo desde merge en la rama default hasta deploy exitoso en producción del mismo SHA o de uno descendiente. | Reducir 20% la mediana y reportar p75 al cierre del piloto, sin empeorar change failure rate. |
+| Change failure rate | Deploys que requieren rollback, hotfix o causan incidente dentro de los 7 días / total de deploys productivos. | Como máximo 15% y nunca superior al baseline del servicio. |
+| Tiempo de recuperación | Tiempo desde detección del fallo productivo hasta restauración del servicio. | No superar el p75 del baseline; toda severidad alta exige acción correctiva antes de ampliar. |
+
+Las requests rechazadas correctamente por validación o autorización no son errores del servicio. Las exclusiones del SLI deben quedar versionadas y nunca pueden excluir 5xx, timeouts, respuestas incorrectas ni caídas de dependencias internas. Los checks sintéticos complementan, pero no reemplazan, la señal server-side cuando existe tráfico suficiente.
+
+### Error budget de disponibilidad
+
+Para un SLO de 99,9%, el presupuesto es `eventos válidos × 0,001`. Por ejemplo, 1.000.000 de eventos válidos admiten 1.000 eventos fallidos en 30 días. El burn rate es `tasa de error observada / 0,001`; un burn rate sostenido mayor que 1 agota el presupuesto antes de cerrar la ventana. Las alertas iniciales son 14x durante 1 hora para consumo rápido y 6x durante 6 horas para consumo lento, con confirmación multi-ventana; cualquier ajuste requiere datos y ADR.
+
+| Estado | Condición | Efecto sobre releases e IA |
+|--------|-----------|----------------------------|
+| Verde | Más de 25% del presupuesto restante y change failure rate dentro de objetivo. | Se mantiene la cadencia; aumentarla requiere decisión humana y capacidad de review disponible. |
+| Amarillo | Queda entre 0% y 25%, burn rate >1 sostenido durante 7 días o change failure rate fuera de objetivo. | No aumentar cadencia ni autonomía; priorizar trabajo de confiabilidad y reducir cambios de alto riesgo. |
+| Rojo | Presupuesto agotado o incidente de severidad alta. | Pausar releases no esenciales y AI PRs de alto riesgo del journey; solo correcciones y fixes de seguridad, con excepción humana registrada. |
+
+Para salir de rojo se requiere presupuesto nuevamente positivo, siete días sin consumo anómalo y acciones correctivas completadas. Ninguna transición ejecuta automáticamente un merge o deploy.
+
+## Fase 0 — Gobierno, baseline y SLOs
 
 | ID | Repo | Acción y entregable | Responsable | Criterio de aceptación medible | Dependencias |
 |----|------|---------------------|-------------|--------------------------------|--------------|
-| GOV-01 | `cumbre` | Resolver D1–D6 y convertir cada acción aceptada en un issue enlazado, sin renumerar IDs. | Maintainer de Cumbre + tech leads | Existe un issue por acción aceptada; cada uno tiene owner nominal, repo, fase y criterio de aceptación copiado de esta propuesta. | Aprobación de esta propuesta |
-| GOV-02 | `app`, `api`, `recetar-app`, `recetar-api` | Medir baseline en un dashboard Markdown o issue fijado. | Maintainer de cada producto | Para cada repo: últimos 20 PRs mergeados con tamaño, lead time, first-pass CI y retrabajo; incidentes y rollbacks de los últimos 90 días; se publican denominador, período y consultas usadas. | GOV-01 |
+| GOV-01 | `cumbre` | Resolver D1–D7 y convertir cada acción aceptada en un issue enlazado, sin renumerar IDs. | Maintainer de Cumbre + tech leads | Existe un issue por acción aceptada; cada uno tiene owner nominal, repo, fase y criterio de aceptación copiado de esta propuesta. | Aprobación de esta propuesta |
+| GOV-02 | `app`, `api`, `recetar-app`, `recetar-api` | Medir baseline en un dashboard Markdown o issue fijado. | Maintainer de cada producto | Para cada repo: últimos 20 PRs mergeados con tamaño, lead time, first-pass CI y retrabajo; últimos 90 días de frecuencia de deploy, lead time merge→producción, change failure rate, recuperación, incidentes y rollbacks; se publican denominadores, períodos, consultas y gaps de telemetría. | GOV-01 |
 | GOV-03 | `agents`, `api`, `recetar-app`, `recetar-api` | Proteger la rama default y definir CODEOWNERS inicial. | Admin de repo + domain owners | La API de branch protection muestra PR obligatorio y checks requeridos cuando existan; un PR de prueba no puede mergearse sin aprobación; CODEOWNERS cubre los paths críticos inventariados. | GOV-01; CI-01 para checks nuevos |
 | GOV-04 | Todos los repos participantes | Habilitar baseline de seguridad de GitHub y supply chain. | Seguridad + admins | Secret scanning/push protection y Dependabot security updates quedan habilitados y verificados por API; toda feature no disponible tiene excepción documentada con owner; los workflows nuevos usan actions pineadas por SHA. | GOV-01 |
+| SLO-01 | Productos + `andes-test-integracion` | Catalogar journeys críticos e instrumentar eventos válidos/buenos sin PHI. | Domain owners + SRE/Plataforma | 100% de los journeys críticos tienen owner, consulta de SLI, fuente, exclusiones y umbral de tráfico mínimo; una muestra de eventos se reconcilia con logs/traces sin persistir datos clínicos en la métrica. | GOV-01 |
+| SLO-02 | Productos | Publicar dashboards de disponibilidad y alertas de consumo. | SRE/Plataforma + domain owners | 100% de los journeys instrumentados muestran SLO de 30 días, presupuesto restante y burn rate; una prueba sintética de error consume presupuesto y dos fixtures de burn rate lento/rápido disparan la alerta esperada; toda modificación de SLO queda vinculada a un ADR. | SLO-01; GOV-02 |
+| SLO-03 | `agents` + productos | Versionar la política verde/amarillo/rojo y vincularla al flujo de release. | SRE/Plataforma + maintainers | Tres fixtures —verde, amarillo y rojo— producen la restricción documentada; cada excepción registra humano, motivo y vencimiento; la política no ejecuta merges ni deploys autónomos. | SLO-02; GOV-03 |
+| REL-01 | `shared-workflows` + productos | Emitir eventos de release y construir el baseline DORA. | Plataforma + maintainers | 100% de los deploys productivos posteriores a habilitar la instrumentación registran SHA, PR, ambiente, inicio/fin y resultado; el dashboard calcula frecuencia, lead time, change failure rate y recuperación, y fixtures de deploy exitoso/fallido quedan contabilizados correctamente. | GOV-02; CI-01 |
 
 ## Fase 1 — Control plane confiable en `agents`
 
@@ -49,7 +82,7 @@ Un action item solo se marca completo cuando:
 | AGT-03 | `agents` | Incorporar `recetar-app` y `recetar-api` a `repos.yaml`. | Tooling + maintainer RecetAR | `bin/status` y `bin/doctor` listan 22 repos; ambos clones nuevos quedan en la URL y rama declaradas; `bin/sync` no modifica un árbol sucio. | AGT-01 |
 | AGT-04 | `agents` | Generar adaptadores para Qoder y Copilot además de Cursor/Claude, desde fuentes canónicas. | Tooling | Un build en temporales genera los cuatro adaptadores; dos ejecuciones producen el mismo contenido; CI valida frontmatter, destinos y ausencia de enlaces rotos. | AGT-02 |
 | AGT-05 | `agents` | Versionar y distribuir reglas/skills mediante PR downstream. | Tooling + maintainer receptor | Un PR de prueba hacia `app` y otro hacia `api` incluyen versión/commit de origen y diff generado; CI detecta drift al editar a mano un archivo administrado; merge y apply siguen siendo humanos. | AGT-04; GOV-03 |
-| AGT-06 | `agents` | Incorporar ADRs de gobierno de IA y tres skills iniciales: workspace, cambio multi-repo y verificación de PR. | Tooling + tech leads | Los ADRs registran D1–D6 aceptadas; cada skill tiene frontmatter válido y una prueba de activación/ejecución documentada; ningún skill ejecuta merge, deploy o comandos destructivos. | D1–D6; AGT-02 |
+| AGT-06 | `agents` | Incorporar ADRs de gobierno de IA y tres skills iniciales: workspace, cambio multi-repo y verificación de PR. | Tooling + tech leads | Los ADRs registran D1–D7 aceptadas; cada skill tiene frontmatter válido y una prueba de activación/ejecución documentada; ningún skill ejecuta merge, deploy o comandos destructivos. | D1–D7; AGT-02 |
 
 ## Fase 2 — Contexto y comandos reproducibles por producto
 
@@ -97,7 +130,7 @@ Estas exploraciones no bloquean el pipeline básico. Se adoptan solo si producen
 
 ### Entrada
 
-No comienza hasta completar GOV-01/02/03/04, AGT-01/02/05/06, PRD-01/04/05, CI-01/04/05 y AIR-01/02/03/04 para `app` y `api`.
+No comienza hasta completar GOV-01/02/03/04, AGT-01/02/05/06, PRD-01/04/05, CI-01/04/05, SLO-01/02/03, REL-01 y AIR-01/02/03/04 para `app` y `api`.
 
 ### Muestra
 
@@ -117,11 +150,16 @@ No comienza hasta completar GOV-01/02/03/04, AGT-01/02/05/06, PRD-01/04/05, CI-0
 | Sobretamaño tratado | PRs sobre presupuesto con split u OpenSpec / total de PRs sobre presupuesto | 100% |
 | Autonomía prohibida | Aprobaciones, merges o deploys autónomos atribuibles al flujo | 0 |
 | Datos sensibles | Incidentes de PHI, datos productivos o secretos en prompts/evals | 0 |
-| Change failure rate | AI PRs que causan rollback, hotfix o incidente / AI PRs mergeados | No superar baseline de GOV-02 |
+| Disponibilidad por journey | Eventos buenos / eventos válidos; presupuesto restante y burn rate | Cumplir SLO; presupuesto agotado bloquea expansión |
+| Frecuencia de release | Deploys productivos exitosos / semana | No bajar del baseline; objetivo de crecimiento aprobado por servicio |
+| Lead time de release | Merge en default → deploy productivo exitoso; mediana y p75 | Reducir 20% la mediana sin relajar gates |
+| Change failure rate | Deploys con rollback, hotfix o incidente a 7 días / total de deploys productivos | Máximo 15% y no superar baseline |
+| Recuperación | Detección → restauración; mediana y p75 | No superar p75 del baseline |
+| Fallo atribuible a AI PR | AI PRs vinculados a rollback, hotfix o incidente / AI PRs mergeados | No superar baseline de GOV-02 |
 | Defectos escapados | Defectos posteriores atribuibles a AI PRs, por severidad | No superar baseline; todo severidad alta bloquea expansión |
 | Flakiness de integración | Reejecuciones sin cambio de código / corridas de integración del piloto | Baseline publicado; no ampliar si supera 5% |
 | Tamaño y retrabajo | Mediana/p75 de líneas y commits posteriores a review | Comparar con baseline; no se usa como objetivo aislado |
-| Lead time y first-pass CI | Mediana/p75 desde draft hasta merge y primera corrida verde | Reportar con baseline; no mejorar a costa de gates |
+| Lead time de review y first-pass CI | Draft → merge y primera corrida verde; mediana/p75 | Reportar con baseline; no mejorar a costa de gates |
 
 No se miden éxito por líneas generadas, cantidad de PRs de IA ni velocidad de generación.
 
@@ -134,9 +172,10 @@ Al completar la muestra, los maintainers registran una de tres decisiones: **ado
 1. `agents`: AGT-01/02 primero; luego AGT-03/04/05/06.
 2. Productos: PRD-01 y correcciones de runtime/build; después PRD-04/05.
 3. `shared-workflows` y productos: CI-01/02/03/04.
-4. `andes-test-integracion`: CI-05 y luego CI-06.
-5. AI PR: AIR-01/02/03/04 antes de iniciar la muestra.
-6. Cumbre: CUM-01/02/03/04/05 solo sobre problemas concretos y con promoción explícita al producto.
+4. Productos y Plataforma: SLO-01/02/03 y REL-01, con dashboards y presupuestos verificables.
+5. `andes-test-integracion`: CI-05 y luego CI-06.
+6. AI PR: AIR-01/02/03/04 antes de iniciar la muestra.
+7. Cumbre: CUM-01/02/03/04/05 solo sobre problemas concretos y con promoción explícita al producto.
 
 Cada PR debe mantenerse dentro del presupuesto de tamaño o llegar dividido/justificado. La aprobación de esta propuesta no implica merge automático de ninguno de esos PRs.
 
