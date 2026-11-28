@@ -24,7 +24,8 @@ cumbre/
 ├── testing-y-correctness/             # PBT, swarm, model-based, mutation, DST
 ├── determinismo-y-reproducibilidad/   # hermit, reverie, control de tiempo/azar
 ├── chaos-engineering/                 # inyección de fallas, Toxiproxy, chaos mesh
-└── load-y-performance/                # k6, Artillery, autocannon, profiling
+├── load-y-performance/                # k6, Artillery, autocannon, profiling
+└── propuestas/                        # propuestas transversales en discusión
 ```
 
 ---
@@ -37,6 +38,14 @@ cumbre/
 | [Determinismo y reproducibilidad](./determinismo-y-reproducibilidad/) | Volver determinista lo no determinista para reproducir y debuggear bugs de concurrencia. |
 | [Chaos engineering](./chaos-engineering/) | Inyectar fallas a propósito (latencia, caídas, errores) y validar que el sistema degrada con gracia. |
 | [Load & performance](./load-y-performance/) | Entender el comportamiento bajo carga antes de que lo haga producción. |
+
+---
+
+## Propuestas transversales
+
+| Propuesta | Estado | Alcance |
+|-----------|--------|---------|
+| [Desarrollo basado en IA](./propuestas/desarrollo-basado-en-ia.md) | En discusión | Action items y métricas para contexto de agentes, harness, AI PRs y pilotos de correctness. |
 
 ---
 
